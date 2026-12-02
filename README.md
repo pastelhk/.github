@@ -316,7 +316,11 @@ jobs:
 
 Sets up Node from `.nvmrc`, enables Corepack when the project declares
 `packageManager`, writes registry authentication and optionally installs
-dependencies.
+dependencies. `packageManager` must be `npm`, `yarn` or `pnpm` at an exact
+semver version; any other value (including a URL) fails the step. The action
+exports `COREPACK_ENV_FILE=0` and `COREPACK_ENABLE_UNSAFE_CUSTOM_URLS=0` into
+`$GITHUB_ENV`, so a checked-out `.corepack.env` is ignored for the rest of the
+calling job.
 ​
 
 | Input               | Default  | Description                                                       |
