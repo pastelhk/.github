@@ -42,12 +42,31 @@ runs:
         node-version-file: .nvmrc
         package-manager-cache: ${{ inputs.package-cache }}
 
+    # The checkout is untrusted (pull requests): its .corepack.env must not reach Corepack,
+    # here or in any later step of the caller's job, and a URL must never name the manager.
     - name: Enable Corepack
+      env:
+        COREPACK_ENV_FILE: '0'
+        COREPACK_ENABLE_UNSAFE_CUSTOM_URLS: '0'
       run: |
+        echo "COREPACK_ENV_FILE=0" >> "$GITHUB_ENV"
+        echo "COREPACK_ENABLE_UNSAFE_CUSTOM_URLS=0" >> "$GITHUB_ENV"
+
         # Auto-detect: Corepack is only meaningful when package.json pins a manager.
-        if ! node -e "process.exit(require('./package.json').packageManager ? 0 : 1)" 2>/dev/null; then
+        status=$(node -e '
+          let pm;
+          try { pm = require("./package.json").packageManager; } catch { process.exit(0); }
+          if (pm == null || pm === "") process.exit(0);
+          const exact = /^(npm|yarn|pnpm)@\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$/;
+          console.log(typeof pm === "string" && exact.test(pm) ? "valid" : "invalid");
+        ')
+        if [ -z "$status" ]; then
           echo "No packageManager field — skipping Corepack."
           exit 0
+        fi
+        if [ "$status" != "valid" ]; then
+          echo "::error::package.json packageManager must be npm, yarn or pnpm at an exact semver version (URLs are refused)."
+          exit 1
         fi
 
         # Corepack is NOT bundled with Node 25+ (Node TSC voted to stop distributing it).
@@ -58,7 +77,7 @@ runs:
 
         # Plain `corepack enable` does NOT install an npm shim; npm must be named explicitly.
         corepack enable npm
-        echo "npm resolved to: $(command -v npm) ($(npm -v))"
+        echo "npm resolved to: $(command -v npm)"
       shell: ${{ inputs.shell }}
 
     - name: Append auth to .npmrc
