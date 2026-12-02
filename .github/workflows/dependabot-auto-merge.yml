@@ -4,7 +4,7 @@ on:
   workflow_call:
     inputs:
       allow-minor:
-        description: 'Also auto-merge minor version updates'
+        description: 'Also squash-merge minor version updates'
         type: boolean
         default: false
 
@@ -25,22 +25,126 @@ jobs:
         with:
           github-token: '${{ secrets.GITHUB_TOKEN }}'
 
-      - name: Approve & enable auto-merge
+      - name: Approve & squash-merge Dependabot commit
         if: steps.metadata.outputs.update-type == 'version-update:semver-patch' || (inputs.allow-minor && steps.metadata.outputs.update-type == 'version-update:semver-minor')
-        # HEAD_SHA is the head Dependabot pushed for this event. Arming the
-        # merge with --match-head-commit first makes GitHub refuse it if the
-        # head has moved, before anything is approved, and keeps a later push
-        # from riding the armed auto-merge.
+        # GitHub checks --match-head-commit only when auto-merge is armed. The
+        # armed request does not store the head SHA, and a later push by
+        # someone with write access leaves it armed. Squash-merge this commit
+        # through the merge API, which checks `sha` when the merge is created.
         run: |
           if [ -z "$HEAD_SHA" ]; then
             echo "::error::pull request head SHA missing from the event payload"
             exit 1
           fi
-          gh pr merge --auto --squash --match-head-commit "$HEAD_SHA" "$PR_URL"
-          gh pr review --approve "$PR_URL"
-          gh pr comment "$PR_URL" --body "✅ Auto-merge enabled for ${UPDATE_TYPE} update at ${HEAD_SHA}"
+
+          disarm_auto_merge() {
+            armed=$(gh pr view "$PR_URL" --json autoMergeRequest --jq '.autoMergeRequest != null')
+            if [ "$armed" = "true" ]; then
+              gh pr merge --disable-auto "$PR_URL"
+            fi
+          }
+
+          disarm_auto_merge
+
+          current=$(gh pr view "$PR_URL" --json headRefOid --jq .headRefOid)
+          if [ "$current" != "$HEAD_SHA" ]; then
+            echo "::error::head ${current} is not the Dependabot commit ${HEAD_SHA}"
+            exit 1
+          fi
+
+          # Approval is pinned to HEAD_SHA. A failure must not block the merge
+          # when reviews are not required; the merge itself still checks the SHA.
+          if ! approve_body=$(gh api --method POST \
+            -H "Accept: application/vnd.github+json" \
+            "/repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}/reviews" \
+            -f commit_id="$HEAD_SHA" \
+            -f event=APPROVE \
+            -f body="✅ Approved ${UPDATE_TYPE} update at ${HEAD_SHA}" 2>&1); then
+            echo "::warning::could not approve ${HEAD_SHA}"
+            printf '%s\n' "$approve_body"
+          fi
+
+          attempt=0
+          while [ "$attempt" -lt 360 ]; do
+            attempt=$((attempt + 1))
+            view=$(gh pr view "$PR_URL" --json state,headRefOid,mergeStateStatus,autoMergeRequest --jq '[.state // "", .headRefOid // "", (.mergeStateStatus // "UNKNOWN"), (.autoMergeRequest != null)] | join(" ")')
+            pr_state=$(printf '%s' "$view" | cut -d' ' -f1)
+            head=$(printf '%s' "$view" | cut -d' ' -f2)
+            merge_state=$(printf '%s' "$view" | cut -d' ' -f3)
+            armed=$(printf '%s' "$view" | cut -d' ' -f4)
+
+            if [ "$pr_state" = "MERGED" ]; then
+              if [ "$head" = "$HEAD_SHA" ]; then
+                gh pr comment "$PR_URL" --body "✅ Squash-merged ${UPDATE_TYPE} update at ${HEAD_SHA}" || true
+                exit 0
+              fi
+              echo "::error::merged ${head}, not the Dependabot commit ${HEAD_SHA}"
+              exit 1
+            fi
+            if [ "$pr_state" = "CLOSED" ]; then
+              echo "::error::pull request is closed; not merging ${HEAD_SHA}"
+              exit 1
+            fi
+
+            if [ "$armed" = "true" ]; then
+              gh pr merge --disable-auto "$PR_URL"
+            fi
+
+            if [ "$head" != "$HEAD_SHA" ]; then
+              echo "::error::head ${head} is not the Dependabot commit ${HEAD_SHA}"
+              exit 1
+            fi
+
+            case "$merge_state" in
+              DIRTY|DRAFT)
+                echo "::error::pull request is ${merge_state}; not merging ${HEAD_SHA}"
+                exit 1
+                ;;
+              CLEAN|UNSTABLE|HAS_HOOKS|BEHIND)
+                if merge_body=$(gh api --method PUT \
+                  -H "Accept: application/vnd.github+json" \
+                  "/repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}/merge" \
+                  -f merge_method=squash \
+                  -f sha="$HEAD_SHA" 2>&1); then
+                  gh pr comment "$PR_URL" --body "✅ Squash-merged ${UPDATE_TYPE} update at ${HEAD_SHA}" || true
+                  exit 0
+                fi
+                case "$merge_body" in
+                  *'Head branch was modified'*)
+                    echo "::error::head changed while merging ${HEAD_SHA}"
+                    printf '%s\n' "$merge_body"
+                    exit 1
+                    ;;
+                  *'merge queue'*|*'Merge queue'*|*'Resource not accessible'*|*'Not Found'*)
+                    echo "::error::unable to merge ${HEAD_SHA}"
+                    printf '%s\n' "$merge_body"
+                    exit 1
+                    ;;
+                esac
+                if [ "$merge_state" = "BEHIND" ]; then
+                  echo "::error::pull request is behind the base branch; not merging ${HEAD_SHA}"
+                  printf '%s\n' "$merge_body"
+                  exit 1
+                fi
+                ;;
+            esac
+
+            buckets=$(gh pr checks "$PR_URL" --required --json bucket --jq '.[].bucket' 2>/dev/null) || true
+            if printf '%s\n' "$buckets" | grep -Eq '^(fail|cancel)$'; then
+              echo "::error::required checks failed for ${HEAD_SHA}"
+              printf '%s\n' "$buckets"
+              exit 1
+            fi
+
+            echo "Waiting to squash-merge ${HEAD_SHA} (${merge_state})."
+            sleep 30
+          done
+
+          echo "::error::timed out waiting to squash-merge ${HEAD_SHA}"
+          exit 1
         env:
           PR_URL: ${{ github.event.pull_request.html_url }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           UPDATE_TYPE: ${{ steps.metadata.outputs.update-type }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

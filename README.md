@@ -223,14 +223,14 @@ failure is never hidden. Invalid JSON fails the report.
 ### `dependabot-auto-merge.yml`
 
 ​
-Approves and enables auto-merge for Dependabot pull requests.
+Approves Dependabot pull requests and squash-merges the commit Dependabot pushed once required checks pass.
 ​
 **Inputs**
 ​
 
-| Input         | Type    | Default | Description                           |
-| ------------- | ------- | ------- | ------------------------------------- |
-| `allow-minor` | boolean | `false` | Also auto-merge minor version updates |
+| Input         | Type    | Default | Description                             |
+| ------------- | ------- | ------- | --------------------------------------- |
+| `allow-minor` | boolean | `false` | Also squash-merge minor version updates |
 
 **Caller stub**
 
@@ -256,14 +256,14 @@ jobs:
 Prerequisites that fail silently if missed:
 ​
 
-- **Allow auto-merge** must be enabled in the repository settings, otherwise
-  enabling auto-merge is a no-op.
 - A `GITHUB_TOKEN` approval does **not** satisfy a branch protection rule that
-  requires a review from a person or from CODEOWNERS. The PR will sit waiting.
-- Auto-merge is pinned to the head commit Dependabot pushed, so commits added
-  later are not auto-merged. Keep **Dismiss stale pull request approvals when
-  new commits are pushed** on, so the bot approval cannot be reused for a
-  manual merge of those commits.
+  requires a review from a person or from CODEOWNERS. The run waits, then fails,
+  and the PR stays open.
+- Only the head commit from this Dependabot event is squash-merged. Auto-merge
+  is left disabled: GitHub checks `--match-head-commit` only when auto-merge is
+  armed, and a later push by someone with write access leaves it armed. Keep
+  **Dismiss stale pull request approvals when new commits are pushed** on, so
+  this approval cannot be reused for a manual merge of later commits.
 - Never add `secrets: inherit` to a `pull_request_target` workflow.
   ​
 
