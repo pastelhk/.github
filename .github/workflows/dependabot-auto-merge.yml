@@ -27,11 +27,20 @@ jobs:
 
       - name: Approve & enable auto-merge
         if: steps.metadata.outputs.update-type == 'version-update:semver-patch' || (inputs.allow-minor && steps.metadata.outputs.update-type == 'version-update:semver-minor')
+        # HEAD_SHA is the head Dependabot pushed for this event. Arming the
+        # merge with --match-head-commit first makes GitHub refuse it if the
+        # head has moved, before anything is approved, and keeps a later push
+        # from riding the armed auto-merge.
         run: |
+          if [ -z "$HEAD_SHA" ]; then
+            echo "::error::pull request head SHA missing from the event payload"
+            exit 1
+          fi
+          gh pr merge --auto --squash --match-head-commit "$HEAD_SHA" "$PR_URL"
           gh pr review --approve "$PR_URL"
-          gh pr comment "$PR_URL" --body "✅ Auto-merge enabled for ${UPDATE_TYPE} update"
-          gh pr merge --auto --squash "$PR_URL"
+          gh pr comment "$PR_URL" --body "✅ Auto-merge enabled for ${UPDATE_TYPE} update at ${HEAD_SHA}"
         env:
           PR_URL: ${{ github.event.pull_request.html_url }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           UPDATE_TYPE: ${{ steps.metadata.outputs.update-type }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

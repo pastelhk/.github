@@ -260,6 +260,10 @@ Prerequisites that fail silently if missed:
   enabling auto-merge is a no-op.
 - A `GITHUB_TOKEN` approval does **not** satisfy a branch protection rule that
   requires a review from a person or from CODEOWNERS. The PR will sit waiting.
+- Auto-merge is pinned to the head commit Dependabot pushed, so commits added
+  later are not auto-merged. Keep **Dismiss stale pull request approvals when
+  new commits are pushed** on, so the bot approval cannot be reused for a
+  manual merge of those commits.
 - Never add `secrets: inherit` to a `pull_request_target` workflow.
   ​
 
